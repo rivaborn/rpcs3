@@ -4,6 +4,7 @@
 #include "PPUInterpreter.h"
 
 #include "util/v128.hpp"
+#include "Emu/RE/re_api.h"
 
 // BIND_FUNC macro "converts" any appropriate HLE function to ppu_intrp_func_t, binding it to PPU thread context.
 #define BIND_FUNC(func, ...) (static_cast<ppu_intrp_func_t>([](ppu_thread& ppu, ppu_opcode_t, be_t<u32>* this_op, ppu_intrp_func*) {\
@@ -11,6 +12,7 @@
 	if (!old_f) ppu.last_function = #func;\
 	ppu.current_function = #func;\
 	ppu.cia = vm::get_addr(this_op); \
+	if (re_api::g_hle_on.load(std::memory_order_relaxed)) [[unlikely]] re_api::on_hle_func(ppu); \
 	std::memcpy(ppu.syscall_args, ppu.gpr + 3, sizeof(ppu.syscall_args)); \
 	ppu_func_detail::do_call(ppu, func);\
 	static_cast<void>(ppu.test_stopped());\

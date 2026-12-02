@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "Emu/RE/re_api.h"
 #include "pad_thread.h"
 #include "product_info.h"
 #include "ds3_pad_handler.h"
@@ -368,6 +369,12 @@ void pad_thread::apply_copilots()
 
 			dst.m_offset = src.m_offset;
 			dst.m_value = src.m_value;
+		}
+
+		// RE API `pad` command: buttons held for player 1
+		if (re_api::g_pad_on.load(std::memory_order_relaxed) && pad == m_pads[0])
+		{
+			re_api::apply_pad(pad->m_buttons_external);
 		}
 
 		if (pad->copilots.empty() || pad->is_copilot())

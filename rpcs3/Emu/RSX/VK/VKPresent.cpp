@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "Emu/RE/re_api.h"
 #include "VKCommandStream.h"
 #include "VKGSRender.h"
 #include "vkutils/buffer_object.h"
@@ -688,6 +689,7 @@ bool VKGSRender::present_frame(const rsx::display_flip_info_t& info)
 
 	const auto overlay_manager = RSX(m_ctx)->overlay_manager();
 	const bool has_overlay = (overlay_manager && overlay_manager->has_visible());
+	re_api::note_flip();
 	const bool user_asked_for_screenshot = g_user_asked_for_screenshot.exchange(false);
 	const bool user_is_recording = (g_recording_mode != recording_mode::stopped && m_frame->can_consume_frame());
 	const bool need_media_capture = user_asked_for_screenshot || user_is_recording;
@@ -768,7 +770,10 @@ bool VKGSRender::present_frame(const rsx::display_flip_info_t& info)
 		const bool is_bgra = image_to_copy->format() == VK_FORMAT_B8G8R8A8_UNORM;
 		if (user_asked_for_screenshot)
 		{
-			m_frame->take_screenshot(std::move(sshot_frame), buffer_width, buffer_height, is_bgra);
+			if (!re_api::screenshot_frame(sshot_frame, buffer_width, buffer_height, is_bgra))
+			{
+				m_frame->take_screenshot(std::move(sshot_frame), buffer_width, buffer_height, is_bgra);
+			}
 		}
 		else
 		{

@@ -20,6 +20,7 @@ add_library(rpcs3_emu STATIC
     IPC_config.cpp
     IPC_socket.cpp
     Io/SkylanderPortalIPC_config.cpp
+    RE/re_api.cpp
 )
 
 if(USE_LTO)

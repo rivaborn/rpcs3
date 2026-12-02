@@ -2,6 +2,7 @@
 
 #include "../CPU/CPUThread.h"
 #include "../CPU/Hypervisor.h"
+#include "Emu/RE/re_api.h"
 #include "../Memory/vm_ptr.h"
 #include "Utilities/lockless.h"
 #include "Utilities/BitField.h"
@@ -387,6 +388,9 @@ public:
 	ppu_thread* next_cpu{}; // LV2 sleep queues' node link
 	ppu_thread* next_ppu{}; // LV2 PPU running queue's node link
 	bool ack_suspend = false;
+
+	// RE API (Emu/RE/re_api.h): nonzero = the LLVM block prologue calls __re_block (coverage, probes)
+	u8 re_hook = re_api::g_block_hook.load(std::memory_order_relaxed);
 
 	be_t<u64>* get_stack_arg(s32 i, u64 align = alignof(u64));
 	void exec_task();

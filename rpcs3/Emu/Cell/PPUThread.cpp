@@ -3443,6 +3443,47 @@ static void ppu_trace(u64 addr)
 	ppu_log.notice("Trace: 0x%llx", addr);
 }
 
+// RE API: called from the LLVM block prologue when ppu.re_hook is set (r0..r2 live in registers there)
+static void ppu_re_block(ppu_thread& ppu, u64 addr, u64 r0, u64 r1, u64 r2)
+{
+	re_api::on_block(ppu, static_cast<u32>(addr), r0, r1, r2);
+}
+
+// RE API probes for the interpreter decoders: the instruction's table entry is replaced (as ppu_breakpoint does)
+static void ppu_re_probe(ppu_thread& ppu, ppu_opcode_t op, be_t<u32>* this_op, ppu_intrp_func* next_fn)
+{
+	const u32 pc = vm::get_addr(this_op);
+	ppu.cia = pc;
+	re_api::on_block(ppu, pc, ppu.gpr[0], ppu.gpr[1], ppu.gpr[2]);
+	return ppu_cache(pc)(ppu, op, this_op, next_fn);
+}
+
+extern bool ppu_re_probe_set(u32 addr, bool is_adding)
+{
+	if (addr % 4 || !vm::check_addr(addr, vm::page_executable) || g_cfg.core.ppu_decoder == ppu_decoder_type::llvm)
+	{
+		return false;
+	}
+
+	if (is_adding)
+	{
+		if (ppu_read(addr) == ppu_break || ppu_read(addr) == ppu_re_probe)
+		{
+			return ppu_read(addr) == ppu_re_probe;
+		}
+
+		write_to_ptr_unsafe<ppu_intrp_func_t>(ppu_ptr(addr), &ppu_re_probe);
+		return true;
+	}
+
+	if (ppu_read(addr) == ppu_re_probe)
+	{
+		write_to_ptr_unsafe<ppu_intrp_func_t>(ppu_ptr(addr), ppu_cache(addr));
+	}
+
+	return true;
+}
+
 template <typename T>
 static T ppu_load_acquire_reservation(ppu_thread& ppu, u32 addr)
 {
@@ -5174,6 +5215,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 			{ "__error", reinterpret_cast<u64>(&ppu_error) },
 			{ "__check", reinterpret_cast<u64>(&ppu_check) },
 			{ "__trace", reinterpret_cast<u64>(&ppu_trace) },
+			{ "__re_block", reinterpret_cast<u64>(&ppu_re_block) },
 			{ "__syscall", reinterpret_cast<u64>(ppu_execute_syscall) },
 			{ "__get_tb", reinterpret_cast<u64>(get_timebased_time) },
 			{ "__lwarx", reinterpret_cast<u64>(ppu_lwarx) },
@@ -5813,7 +5855,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 				settings += ppu_settings::accurate_vest;
 
 			// Write version, hash, CPU, settings
-			fmt::append(obj_name, "v9-kusa-%s-%s-%s.obj", fmt::base57(output, 16), fmt::base57(settings), jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()));
+			fmt::append(obj_name, "v9-kusa-re1-%s-%s-%s.obj", fmt::base57(output, 16), fmt::base57(settings), jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()));
 		}
 
 		if (cpu ? cpu->state.all_of(cpu_flag::exit) : Emu.IsStopped())

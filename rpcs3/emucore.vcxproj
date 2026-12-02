@@ -587,6 +587,7 @@
     <ClCompile Include="Emu\RSX\RSXThread.cpp" />
     <ClCompile Include="Emu\Memory\vm.cpp" />
     <ClCompile Include="Emu\System.cpp" />
+    <ClCompile Include="Emu\RE\re_api.cpp" />
     <ClCompile Include="Emu\GDB.cpp" />
     <ClCompile Include="Loader\ELF.cpp" />
     <ClCompile Include="Loader\PSF.cpp" />
@@ -1138,6 +1139,7 @@
     <ClInclude Include="Emu\RSX\Utils\rsx_serde.hpp" />
     <ClInclude Include="Emu\RSX\Utils\rsx_utils.h" />
     <ClInclude Include="Emu\System.h" />
+    <ClInclude Include="Emu\RE\re_api.h" />
     <ClInclude Include="Emu\perf_meter.hpp" />
     <ClInclude Include="Emu\GDB.h" />
     <ClInclude Include="Loader\ELF.h" />

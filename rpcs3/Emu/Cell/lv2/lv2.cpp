@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "Emu/RE/re_api.h"
 #include "Emu/System.h"
 #include "Emu/system_config.h"
 #include "Emu/Memory/vm_ptr.h"
@@ -1307,6 +1308,11 @@ extern void ppu_execute_syscall(ppu_thread& ppu, u64 code)
 	if (g_cfg.core.ppu_decoder == ppu_decoder_type::llvm)
 	{
 		code = ppu.gpr[11];
+	}
+
+	if (re_api::g_hle_on.load(std::memory_order_relaxed)) [[unlikely]]
+	{
+		re_api::on_syscall(ppu, code);
 	}
 
 	if (code < g_ppu_syscall_table.size())

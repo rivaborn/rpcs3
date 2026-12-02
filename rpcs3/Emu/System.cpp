@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "Emu/RE/re_api.h"
 #include "VFS.h"
 #include "Utilities/bin_patch.h"
 #include "Emu/Memory/vm.h"
@@ -430,6 +431,8 @@ extern void dump_executable(std::span<const u8> data, const ppu_module<lv2_obj>*
 
 void Emulator::Init()
 {
+	re_api::start_if_requested();
+
 	// Log LLVM version
 	if (static bool logged_llvm = false; !logged_llvm)
 	{

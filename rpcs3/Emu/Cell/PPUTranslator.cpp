@@ -238,6 +238,21 @@ Function* PPUTranslator::Translate(const ppu_function& info)
 	m_gpr[1] = m_function->getArg(5);
 	m_gpr[2] = m_function->getArg(6);
 
+	// RE API (Emu/RE/re_api.h): block entry hook for coverage and probes; off unless ppu_thread::re_hook is set,
+	// then one byte load from the thread context per block entry. (Objects are cached as "v9-kusa-re1-*": never
+	// mixed with an upstream build's cache, which lacks this hook.)
+	{
+		const auto hook_ptr = m_ir->CreateGEP(GetType<u8>(), m_thread, m_ir->getInt64(::offset32(&ppu_thread::re_hook)));
+		const auto hook_on = m_ir->CreateLoad(GetType<u8>(), hook_ptr, true);
+		const auto vhook = BasicBlock::Create(m_context, "__re_hook", m_function);
+		const auto vnext = BasicBlock::Create(m_context, "__re_next", m_function);
+		m_ir->CreateCondBr(m_ir->CreateIsNull(hook_on), vnext, vhook, m_md_likely);
+		m_ir->SetInsertPoint(vhook);
+		Call(GetType<void>(), "__re_block", m_thread, GetAddr(), m_gpr[0], m_gpr[1], m_gpr[2]);
+		m_ir->CreateBr(vnext);
+		m_ir->SetInsertPoint(vnext);
+	}
+
 	const auto body = BasicBlock::Create(m_context, "__body", m_function);
 
 	//Call(GetType<void>(), "__trace", GetAddr());

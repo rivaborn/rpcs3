@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "Emu/RE/re_api.h"
 #include "GLGSRender.h"
 
 #include "upscalers/bilinear_pass.hpp"
@@ -397,6 +398,7 @@ bool GLGSRender::present_frame(const rsx::display_flip_info_t& info)
 
 	if (image_to_flip)
 	{
+		re_api::note_flip();
 		const bool user_asked_for_screenshot = g_user_asked_for_screenshot.exchange(false);
 
 		if (user_asked_for_screenshot || (g_recording_mode != recording_mode::stopped && m_frame->can_consume_frame()))
@@ -431,7 +433,10 @@ bool GLGSRender::present_frame(const rsx::display_flip_info_t& info)
 			}
 			else if (user_asked_for_screenshot)
 			{
-				m_frame->take_screenshot(std::move(sshot_frame), buffer_width, buffer_height, false);
+				if (!re_api::screenshot_frame(sshot_frame, buffer_width, buffer_height, false))
+				{
+					m_frame->take_screenshot(std::move(sshot_frame), buffer_width, buffer_height, false);
+				}
 			}
 			else
 			{
