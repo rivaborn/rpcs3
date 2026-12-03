@@ -32,6 +32,7 @@
 #include "Utils/rsx_serde.hpp"
 
 #include "util/asm.hpp"
+#include "Emu/RE/re_api_stats.h"
 
 #include <span>
 #include <thread>
@@ -550,6 +551,10 @@ namespace rsx
 
 		g_access_violation_handler = [this](u32 address, bool is_writing)
 		{
+			// RE API: each fault's time (the write-back waits; `rsx` command, heartbeat)
+			const auto re_t0 = std::chrono::steady_clock::now();
+			const auto re_note = [&re_t0]() { re_api::note_fault(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - re_t0).count()); };
+
 			rsx::mm_flush(address);
 
 			const auto handle_fault = [&]()
@@ -577,7 +582,9 @@ namespace rsx
 				handled = handle_fault();
 			}
 
-			return handled || zcull_ctrl->on_access_violation(address);
+			const bool result = handled || zcull_ctrl->on_access_violation(address);
+			re_note();
+			return result;
 		};
 
 		g_user_asked_for_frame_capture = false;
@@ -2284,6 +2291,10 @@ namespace rsx
 			Emu.Pause();
 			thread_ctrl::wait_for(30'000);
 		}
+
+		// RE API: the frame's RSX statistics (`rsx` command)
+		re_api::note_rsx_frame(ctx->stats.draw_calls, ctx->stats.submit_count, ctx->stats.setup_time, ctx->stats.vertex_upload_time,
+			ctx->stats.textures_upload_time, ctx->stats.draw_exec_time, ctx->stats.flip_time, performance_counters.idle_time.load());
 
 		// Reset current stats
 		ctx->stats = {};

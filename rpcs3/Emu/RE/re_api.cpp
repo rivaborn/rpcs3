@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "re_api.h"
+#include "re_api_stats.h"
 
 #include "util/logs.hpp"
 #include "Emu/System.h"
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -866,28 +868,95 @@ namespace
 		g_pad_on = (s_pad_d1.load() | s_pad_d2.load()) != 0;
 	}
 
+	// sticks: `ls=x/y` / `rs=x/y` (0..255 each, 128 the centre, as ps3recomp's control port); held while down. Packed as
+	// (x << 8 | y) per stick, 0xffff = not held (the controller's own value passes through).
+	std::atomic<u32> s_stick[2]{0xffff, 0xffff};
+
+	void update_pad_on()
+	{
+		g_pad_on = (s_pad_d1.load() | s_pad_d2.load()) != 0 || s_stick[0].load() != 0xffff || s_stick[1].load() != 0xffff;
+	}
+
 	std::string pad_cmd(const std::string& name, const std::string& action)
 	{
-		const auto b = pad_button(name);
-		if (!b)
-			return err("pad <cross|circle|square|triangle|start|select|up|down|left|right|l1|r1|l2|r2|l3|r3|ps> down|up|tap [ms]");
 		std::istringstream in(action);
 		std::string what;
 		u32 ms = 150;
 		in >> what >> ms;
-		if (what == "down")
-			pad_set(*b, true);
-		else if (what == "up")
-			pad_set(*b, false);
-		else if (what == "tap" || what.empty())
+		const bool tap = what == "tap" || what.empty();
+		if (what != "down" && what != "up" && !tap)
+			return err("pad <button|ls=x/y|rs=x/y> down|up|tap [ms]");
+		u32 x = 0, y = 0;
+		int stick = -1;
+		if ((name.starts_with("ls=") || name.starts_with("rs=")) && std::sscanf(name.c_str() + 3, "%u/%u", &x, &y) == 2 && x < 256 && y < 256)
+			stick = name[0] == 'l' ? 0 : 1;
+		const auto b = stick < 0 ? pad_button(name) : std::nullopt;
+		if (stick < 0 && !b)
+			return err("pad <cross|circle|square|triangle|start|select|up|down|left|right|l1|r1|l2|r2|l3|r3|ps|ls=x/y|rs=x/y> down|up|tap [ms]");
+		const auto set = [&](bool down)
 		{
-			pad_set(*b, true);
+			if (stick >= 0)
+				s_stick[stick] = down ? (x << 8 | y) : 0xffff;
+			else
+				pad_set(*b, down);
+			update_pad_on();
+		};
+		if (tap)
+		{
+			set(true);
 			std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-			pad_set(*b, false);
+			set(false);
 		}
 		else
-			return err("pad <button> down|up|tap [ms]");
-		return std::format("{{\"ok\":true,\"digital1\":\"{:#x}\",\"digital2\":\"{:#x}\"}}", s_pad_d1.load(), s_pad_d2.load());
+			set(what == "down");
+		const u32 l = s_stick[0].load(), r = s_stick[1].load();
+		return std::format("{{\"ok\":true,\"digital1\":\"{:#x}\",\"digital2\":\"{:#x}\",\"ls\":\"{}\",\"rs\":\"{}\"}}", s_pad_d1.load(), s_pad_d2.load(),
+			l == 0xffff ? std::string("free") : std::format("{}/{}", l >> 8, l & 0xff), r == 0xffff ? std::string("free") : std::format("{}/{}", r >> 8, r & 0xff));
+	}
+
+	// ---- rsx: frame times (each texture-cache frame end, i.e. each flip) and the write-back statistics
+
+	struct rsx_totals
+	{
+		u64 frames = 0, flushes = 0, misses = 0, unavoidable = 0, mispredict = 0, speculate = 0, faults = 0, fault_ns = 0;
+		u64 rsx_frames = 0, draws = 0, submits = 0, setup_us = 0, vertex_us = 0, texture_us = 0, draw_us = 0, flip_us = 0, idle_us = 0;
+	};
+	std::mutex s_rsx_mutex;
+	rsx_totals s_rsx, s_rsx_hb;  // since `rsx reset`; since the last heartbeat line
+	std::vector<float> s_frame_ms;  // the last 600 frame times
+	usz s_frame_pos = 0;
+	u64 s_last_frame_ns = 0;
+	u64 s_last_idle_us = 0;
+
+	u64 now_ns()
+	{
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+
+	std::string rsx_cmd(const std::string& a)
+	{
+		std::lock_guard lock(s_rsx_mutex);
+		std::vector<float> t = s_frame_ms;
+		std::sort(t.begin(), t.end());
+		double sum = 0;
+		for (float v : t)
+			sum += v;
+		const usz n = t.size();
+		const auto pct = [&](usz p) { return n ? t[std::min(n - 1, n * p / 100)] : 0.f; };
+		const std::string r = std::format("{{\"ok\":true,\"frames\":{},\"last\":{},\"mean_ms\":{:.2f},\"p50_ms\":{:.2f},\"p95_ms\":{:.2f},\"p99_ms\":{:.2f},\"max_ms\":{:.2f},"
+			"\"flushes\":{},\"hard_faults\":{},\"unavoidable\":{},\"mispredictions\":{},\"speculations\":{},\"faults\":{},\"fault_ms\":{:.1f},"
+			"\"rsx_frames\":{},\"draws\":{},\"submits\":{},\"setup_ms\":{:.1f},\"vertex_ms\":{:.1f},\"texture_ms\":{:.1f},\"draw_ms\":{:.1f},\"flip_ms\":{:.1f},\"fifo_idle_ms\":{:.1f}}}",
+			s_rsx.frames, n, n ? sum / n : 0., pct(50), pct(95), pct(99), n ? t[n - 1] : 0.f,
+			s_rsx.flushes, s_rsx.misses, s_rsx.unavoidable, s_rsx.mispredict, s_rsx.speculate, s_rsx.faults, s_rsx.fault_ns / 1e6,
+			s_rsx.rsx_frames, s_rsx.draws, s_rsx.submits, s_rsx.setup_us / 1e3, s_rsx.vertex_us / 1e3, s_rsx.texture_us / 1e3, s_rsx.draw_us / 1e3,
+			s_rsx.flip_us / 1e3, s_rsx.idle_us / 1e3);
+		if (a == "reset")
+		{
+			s_rsx = {};
+			s_frame_ms.clear();
+			s_frame_pos = 0;
+		}
+		return r;
 	}
 
 	// ---- server
@@ -902,7 +971,7 @@ namespace
 		const std::string reply = [&]() -> std::string
 		{
 			if (cmd == "help")
-				return "{\"ok\":true,\"commands\":\"status modules threads backtrace read find pause resume hle coverage screenshot pad probe\"}";
+				return "{\"ok\":true,\"commands\":\"status modules threads backtrace read find pause resume hle coverage screenshot pad probe rsx\"}";
 			if (cmd == "status") return status();
 			if (cmd == "modules") return modules();
 			if (cmd == "threads") return threads();
@@ -914,6 +983,7 @@ namespace
 			if (cmd == "probe") return probe_cmd(a, b);
 			if (cmd == "screenshot") return screenshot(a + (b.empty() ? "" : " " + b));
 			if (cmd == "pad") return pad_cmd(a, b);
+			if (cmd == "rsx") return rsx_cmd(a);
 			if (cmd == "pause")
 			{
 				if (!Emu.IsRunning())
@@ -1034,6 +1104,15 @@ namespace
 			re_log.notice("heartbeat: t=%.1fs state=%s title=%s flips=%u fps=%.1f ppu_threads=%u spu_threads=%u hle_sites=%u coverage_blocks=%u",
 				std::chrono::duration<double>(now - s_t0).count(), state_name(), Emu.GetTitleID(), flips, dt > 0 ? (flips - last_flips) / dt : 0.,
 				ppus, spus, sites, cov);
+			{
+				rsx_totals h;
+				{
+					std::lock_guard lock(s_rsx_mutex);
+					h = std::exchange(s_rsx_hb, {});
+				}
+				re_log.notice("heartbeat rsx: frames=%u flushes=%u hard_faults=%u unavoidable=%u mispredictions=%u speculations=%u faults=%u fault_ms=%.1f",
+					h.frames, h.flushes, h.misses, h.unavoidable, h.mispredict, h.speculate, h.faults, h.fault_ns / 1e6);
+			}
 			last_flips = flips;
 			last = now;
 		}
@@ -1128,6 +1207,74 @@ namespace re_api
 				b.m_pressed = true;
 				b.m_value = 255;
 			}
+		}
+	}
+
+	void apply_sticks(AnalogStickExternal* sticks, usz count)
+	{
+		const u32 l = s_stick[0].load(std::memory_order_relaxed), r = s_stick[1].load(std::memory_order_relaxed);
+		for (usz i = 0; i < count; i++)
+		{
+			AnalogStickExternal& s = sticks[i];
+			const u32 v = (s.m_offset == CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X || s.m_offset == CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y) ? l
+				: (s.m_offset == CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X || s.m_offset == CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y) ? r : 0xffff;
+			if (v == 0xffff)
+				continue;
+			const bool is_x = s.m_offset == CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X || s.m_offset == CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X;
+			s.m_value = static_cast<u16>(is_x ? v >> 8 : v & 0xff);
+		}
+	}
+
+	void note_tc_frame(u32 flushes, u32 misses, u32 unavoidable, u32 mispredict, u32 speculate)
+	{
+		const u64 now = now_ns();
+		std::lock_guard lock(s_rsx_mutex);
+		for (rsx_totals* t : {&s_rsx, &s_rsx_hb})
+		{
+			t->frames++;
+			t->flushes += flushes;
+			t->misses += misses;
+			t->unavoidable += unavoidable;
+			t->mispredict += mispredict;
+			t->speculate += speculate;
+		}
+		if (s_last_frame_ns)
+		{
+			const float ms = static_cast<float>((now - s_last_frame_ns) / 1e6);
+			if (s_frame_ms.size() < 600)
+				s_frame_ms.push_back(ms);
+			else
+				s_frame_ms[s_frame_pos++ % 600] = ms;
+		}
+		s_last_frame_ns = now;
+	}
+
+	void note_rsx_frame(u32 draws, u32 submits, s64 setup_us, s64 vertex_us, s64 texture_us, s64 draw_us, s64 flip_us, u64 idle_us_total)
+	{
+		std::lock_guard lock(s_rsx_mutex);
+		const u64 idle = idle_us_total >= s_last_idle_us ? idle_us_total - s_last_idle_us : idle_us_total;
+		s_last_idle_us = idle_us_total;
+		for (rsx_totals* t : {&s_rsx, &s_rsx_hb})
+		{
+			t->rsx_frames++;
+			t->draws += draws;
+			t->submits += submits;
+			t->setup_us += setup_us;
+			t->vertex_us += vertex_us;
+			t->texture_us += texture_us;
+			t->draw_us += draw_us;
+			t->flip_us += flip_us;
+			t->idle_us += idle;
+		}
+	}
+
+	void note_fault(u64 ns)
+	{
+		std::lock_guard lock(s_rsx_mutex);
+		for (rsx_totals* t : {&s_rsx, &s_rsx_hb})
+		{
+			t->faults++;
+			t->fault_ns += ns;
 		}
 	}
 }

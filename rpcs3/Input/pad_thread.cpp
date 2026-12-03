@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "Emu/RE/re_api.h"
+#include "Emu/RE/re_api_stats.h"
 #include "pad_thread.h"
 #include "product_info.h"
 #include "ds3_pad_handler.h"
@@ -375,6 +376,7 @@ void pad_thread::apply_copilots()
 		if (re_api::g_pad_on.load(std::memory_order_relaxed) && pad == m_pads[0])
 		{
 			re_api::apply_pad(pad->m_buttons_external);
+			re_api::apply_sticks(pad->m_sticks_external.data(), pad->m_sticks_external.size());
 		}
 
 		if (pad->copilots.empty() || pad->is_copilot())

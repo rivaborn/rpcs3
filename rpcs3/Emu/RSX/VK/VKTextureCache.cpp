@@ -6,6 +6,7 @@
 #include "vkutils/data_heap.h"
 
 #include "util/asm.hpp"
+#include "Emu/RE/re_api_stats.h"
 
 namespace vk
 {
@@ -1589,6 +1590,10 @@ namespace vk
 
 	void texture_cache::on_frame_end()
 	{
+		// RE API: the frame's write-back statistics, before they are reset below (the debug overlay's counters)
+		re_api::note_tc_frame(get_num_flush_requests(), get_num_cache_misses(), get_num_unavoidable_hard_faults(),
+			get_num_cache_mispredictions(), get_num_cache_speculative_writes());
+
 		trim_sections();
 
 		if (m_storage.m_unreleased_texture_objects >= m_max_zombie_objects)

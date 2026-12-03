@@ -32,6 +32,8 @@ TCP on `127.0.0.1:<RPCS3_RE_API_PORT>`. One command per line, one JSON object pe
 | `coverage start\|stop\|reset\|count\|dump <path>`       | PPU code that ran, as LLVM block entries (below)                                                                                                    |
 | `screenshot <path.png\|path.bmp>`                       | the renderer's next presented frame (the same capture as the GUI's screenshot key), at the game's resolution; waits up to 10 s                      |
 | `pad <button> down\|up\|tap [ms]`                       | holds/releases a player 1 button (`cross circle square triangle start select up down left right l1 r1 l2 r2 l3 r3 ps`); `tap` default 150 ms        |
+| `pad ls=<x>/<y>\|rs=<x>/<y> down\|up\|tap [ms]`         | holds a stick at x, y (0..255 each, 128 the centre; ps3recomp's control-port names); `up` gives the stick back to the controller                    |
+| `rsx [reset]`                                           | since the last `rsx reset`: frames, the last 600 frame times (mean, p50, p95, p99, max), write-back and RSX frame statistics (below)                |
 | `probe add <addr> [max]\|del <addr>\|list\|clear\|dump <path>` | logs r0-r31, lr, ctr, cr and the thread at each hit; the game runs on (below)                                                               |
 
 ### `hle`: HLE functions and syscalls
@@ -78,6 +80,22 @@ as little-endian u32 (Eden writes u64 instruction addresses; here one address pe
 - Code run by RPCS3's interpreter fallback inside an LLVM run (`ppu_recompiler_fallback`, functions the analyser
   did not find) is not seen. SPU code is not covered.
 
+### `rsx`: frame times and the write-back
+
+The numbers ps3recomp's runtime reports at the same places (its `LARECOMP_RSX_FRAME_LOG` and heartbeat), so the two
+are compared moment by moment:
+
+- `frames`, `mean_ms` .. `max_ms`: texture-cache frame ends (one per flip) and the time between them.
+- `flushes`, `hard_faults`, `unavoidable`, `mispredictions`, `speculations`: the texture cache's per-frame counters,
+  summed (the ones the debug overlay prints as "Flush requests: N = hard faults, unavoidable, misprediction(s),
+  speculation(s)"), read in `vk::texture_cache::on_frame_end` before they are reset.
+- `faults`, `fault_ms`: CPU accesses to RSX-protected memory (`rsx::g_access_violation_handler`) and their time.
+- `rsx_frames`, `draws`, `submits`, `setup_ms`, `vertex_ms`, `texture_ms`, `draw_ms`, `flip_ms`, `fifo_idle_ms`: the RSX
+  thread's frame statistics (`rsx::thread::on_frame_end`); the times only with the debug overlay on (it turns RPCS3's
+  profiler on), `fifo_idle_ms` the time the FIFO was found empty.
+
+With `RPCS3_HEARTBEAT` a second line, `heartbeat rsx:`, gives the write-back counters per period.
+
 ### `probe`
 
 - LLVM decoder: a probe hits only at a block entry (an address that `coverage` lists). It uses the same block hook,
@@ -99,7 +117,11 @@ as little-endian u32 (Eden writes u64 instruction addresses; here one address pe
 | `rpcs3/Emu/Cell/PPUThread.cpp:5218`, `:5858`                           | `__re_block` in the LLVM link table; cache object names `v9-kusa-re1-*`                |
 | `rpcs3/Emu/Cell/PPUThread.h:393`                                       | `ppu_thread::re_hook`                                                                  |
 | `rpcs3/Emu/RSX/VK/VKPresent.cpp:692,773`, `GL/GLPresent.cpp:401,436`   | flip counter; screenshot hand-off before the GUI's `take_screenshot`                   |
-| `rpcs3/Input/pad_thread.cpp:375` (`apply_copilots`)                    | player 1 buttons held by `pad` (after the external button copy that cellPad reads)    |
+| `rpcs3/Input/pad_thread.cpp:376-380` (`apply_copilots`)                | player 1 buttons and sticks held by `pad` (after the external copy that cellPad reads) |
+| `rpcs3/Emu/RSX/VK/VKTextureCache.cpp:1594` (`on_frame_end`)            | `note_tc_frame`: the frame's write-back counters (`rsx`)                               |
+| `rpcs3/Emu/RSX/RSXThread.cpp:553-586` (`g_access_violation_handler`)   | `note_fault`: each fault's time                                                        |
+| `rpcs3/Emu/RSX/RSXThread.cpp:2296` (`thread::on_frame_end`)            | `note_rsx_frame`: draws, submits, profiler times, FIFO idle                            |
+| `rpcs3/Emu/RE/re_api_stats.h`                                          | the declarations of these later hooks (re_api.h is in PPUThread.h: not touched)        |
 
 Implementation notes:
 
