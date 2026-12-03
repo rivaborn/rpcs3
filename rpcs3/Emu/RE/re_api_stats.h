@@ -4,11 +4,19 @@
 // adding them did not rebuild every includer of re_api.h (PPUThread.h).
 //
 // Commands they serve: pad <ls=x/y|rs=x/y> down|up|tap [ms] (stick axes), rsx [reset] (frame times and the texture
-// cache's write-back statistics); the heartbeat's "heartbeat rsx:" line.
+// cache's write-back statistics); the heartbeat's "heartbeat rsx:" line; drawlog <path> <frames> (the draws of that
+// many frames from the next flip, one line each: drawlog_line.h).
 
 #include "util/types.hpp"
 
+#include <atomic>
+#include <vector>
+
 struct AnalogStickExternal;
+namespace rsx
+{
+	struct context;
+}
 
 namespace re_api
 {
@@ -25,4 +33,15 @@ namespace re_api
 
 	// From rsx::g_access_violation_handler: a CPU access to RSX-protected memory and the time it took (ns).
 	void note_fault(u64 ns);
+
+	// From rsx::FIFO::FIFO_control's method loop (RSXFIFO.cpp), each method before it acts, while `drawlog` is armed
+	// or writing: the draw log's frames (flip methods) and draws (NV4097_SET_BEGIN_END 0), drawlog_line.h's line.
+	// `watch <lo> <hi>` (guest addresses): from rsx::g_access_violation_handler, a fault in the window, the window's
+	// bytes before the handler, then the report (the 4 KiB blocks the handler changed: a write-back flush there)
+	bool watch_hit(u32 addr);
+	void watch_snapshot(std::vector<u8>& out);
+	void watch_report(u32 addr, bool write, bool handled, const std::vector<u8>& before, u64 ns);
+
+	extern std::atomic<bool> g_method_hook_on;
+	void note_method(rsx::context* ctx, u32 reg, u32 value);
 }

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "re_api.h"
 #include "re_api_stats.h"
+#include "drawlog_line.h"
 
 #include "util/logs.hpp"
 #include "Emu/System.h"
@@ -58,6 +59,7 @@ namespace re_api
 	std::atomic<u8> g_block_hook{0};
 	std::atomic<u64> g_flips{0};
 	std::atomic<bool> g_pad_on{false};
+	std::string watch_cmd(const std::string& a, const std::string& b);  // (below)
 }
 
 namespace
@@ -959,6 +961,87 @@ namespace
 		return r;
 	}
 
+	// ---- drawlog <path> <frames>: the draws of that many frames from the next flip (drawlog_line.h, the same line as
+	// ps3recomp's control port `drawlog`; frames counted on the flip methods, as ps3recomp's glue_trace.cpp)
+
+	// (re_api::g_method_hook_on: defined in namespace re_api below)
+	static std::mutex s_dl_mutex;
+	static std::string s_dl_path;
+	static u32 s_dl_frames = 0;
+	static std::atomic<bool> s_dl_armed{false};
+	static FILE* s_dl_file = nullptr;
+	static u32 s_dl_left = 0;
+	static u64 s_dl_frame = 0;
+	static u32 s_dl_draw = 0, s_dl_prim = 0, s_dl_verts = 0;
+
+	void dl_note_method(rsx::context* ctx, u32 reg, u32 value)
+	{
+		switch (reg)
+		{
+		case NV4097_SET_BEGIN_END:
+			if (value)
+			{
+				s_dl_prim = value;
+				s_dl_verts = 0;
+			}
+			else if (s_dl_file)
+			{
+				const auto& r = ctx->register_state->registers;
+				std::fprintf(s_dl_file, "%llu %u prim %u verts %u pitch_a %u clip %ux%u", static_cast<unsigned long long>(s_dl_frame), s_dl_draw,
+					s_dl_prim, s_dl_verts, r[NV4097_SET_SURFACE_PITCH_A], r[NV4097_SET_SURFACE_CLIP_HORIZONTAL] >> 16,
+					r[NV4097_SET_SURFACE_CLIP_HORIZONTAL + 1] >> 16);
+				std::fputs(drawlog::line(*ctx->register_state).c_str(), s_dl_file);
+				s_dl_draw++;
+			}
+			break;
+		case NV4097_DRAW_ARRAYS:
+		case NV4097_DRAW_INDEX_ARRAY:
+			s_dl_verts += (value >> 24) + 1;
+			break;
+		case GCM_FLIP_HEAD:
+		case GCM_FLIP_HEAD + 1:
+		case GCM_FLIP_COMMAND:
+			s_dl_frame++;
+			s_dl_draw = 0;
+			if (s_dl_file && --s_dl_left == 0)
+			{
+				std::fclose(s_dl_file);
+				s_dl_file = nullptr;
+				re_log.notice("drawlog closed at flip %u", s_dl_frame);
+			}
+			if (s_dl_armed && !s_dl_file)
+			{
+				std::lock_guard lock(s_dl_mutex);
+				s_dl_file = std::fopen(s_dl_path.c_str(), "w");
+				s_dl_left = s_dl_frames;
+				s_dl_armed = false;
+				re_log.notice("drawlog %s: flips %u-%u%s", s_dl_path, s_dl_frame, s_dl_frame + s_dl_frames - 1, s_dl_file ? "" : " (could not open)");
+			}
+			if (!s_dl_file && !s_dl_armed)
+			{
+				re_api::g_method_hook_on = false;
+			}
+			break;
+		default:
+			break;
+		}
+	}
+
+	std::string drawlog_cmd(const std::string& path, const std::string& frames)
+	{
+		const u64 n = num(frames);
+		if (path.empty() || !n || n > 100000)
+			return err("drawlog <path> <frames>");
+		{
+			std::lock_guard lock(s_dl_mutex);
+			s_dl_path = path;
+			s_dl_frames = static_cast<u32>(n);
+			s_dl_armed = true;
+		}
+		re_api::g_method_hook_on = true;
+		return std::format("{{\"ok\":true,\"frames\":{},\"path\":\"{}\"}}", n, esc(path));
+	}
+
 	// ---- server
 
 	std::string handle(const std::string& line)
@@ -971,7 +1054,7 @@ namespace
 		const std::string reply = [&]() -> std::string
 		{
 			if (cmd == "help")
-				return "{\"ok\":true,\"commands\":\"status modules threads backtrace read find pause resume hle coverage screenshot pad probe rsx\"}";
+				return "{\"ok\":true,\"commands\":\"status modules threads backtrace read find pause resume hle coverage screenshot pad probe rsx drawlog watch\"}";
 			if (cmd == "status") return status();
 			if (cmd == "modules") return modules();
 			if (cmd == "threads") return threads();
@@ -984,6 +1067,8 @@ namespace
 			if (cmd == "screenshot") return screenshot(a + (b.empty() ? "" : " " + b));
 			if (cmd == "pad") return pad_cmd(a, b);
 			if (cmd == "rsx") return rsx_cmd(a);
+			if (cmd == "drawlog") return drawlog_cmd(a, b);
+			if (cmd == "watch") return re_api::watch_cmd(a, b);
 			if (cmd == "pause")
 			{
 				if (!Emu.IsRunning())
@@ -1266,6 +1351,58 @@ namespace re_api
 			t->flip_us += flip_us;
 			t->idle_us += idle;
 		}
+	}
+
+	// watch (ps3recomp M12, PS3-26: its LARECOMP_WATCH's guest-fault half, the same report)
+	static std::atomic<u32> s_watch_lo{1}, s_watch_hi{0};
+
+	bool watch_hit(u32 addr)
+	{
+		return addr >= s_watch_lo.load(std::memory_order_relaxed) && addr <= s_watch_hi.load(std::memory_order_relaxed);
+	}
+
+	void watch_snapshot(std::vector<u8>& out)
+	{
+		const u32 lo = s_watch_lo, hi = s_watch_hi;
+		out.assign(vm::g_sudo_addr + lo, vm::g_sudo_addr + hi + 1);
+	}
+
+	void watch_report(u32 addr, bool write, bool handled, const std::vector<u8>& before, u64 ns)
+	{
+		const u32 lo = s_watch_lo, hi = s_watch_hi;
+		std::string changed;
+		u32 blocks = 0;
+		for (u32 a = lo; a <= hi && before.size() == hi - lo + 1; a = (a | 0xfffu) + 1)
+		{
+			const u32 end = std::min(hi, a | 0xfffu);
+			if (std::memcmp(before.data() + (a - lo), vm::g_sudo_addr + a, end - a + 1))
+			{
+				blocks++;
+				if (changed.size() < 900)
+					changed += std::format(" {:08x}", a);
+			}
+		}
+		re_log.notice("watch: guest %s fault at 0x%08x: %s by the RSX, %.3f ms; the handler changed %u blocks of 4 KiB in the window:%s",
+			write ? "write" : "read", addr, handled ? "handled" : "not handled", ns / 1e6, blocks, changed);
+	}
+
+	std::string watch_cmd(const std::string& a, const std::string& b)
+	{
+		const u64 lo = num(a), hi = num(b);
+		if (!lo || hi < lo || hi - lo >= 0x400000)
+			return err("watch <lo> <hi> (at most 4 MiB)");
+		s_watch_lo = 1, s_watch_hi = 0;
+		s_watch_hi = static_cast<u32>(hi);
+		s_watch_lo = static_cast<u32>(lo);
+		return std::format("{{\"ok\":true,\"lo\":{},\"hi\":{}}}", lo, hi);
+	}
+
+	// drawlog (the implementation above, dl_note_method)
+	std::atomic<bool> g_method_hook_on{false};
+
+	void note_method(rsx::context* ctx, u32 reg, u32 value)
+	{
+		dl_note_method(ctx, reg, value);
 	}
 
 	void note_fault(u64 ns)

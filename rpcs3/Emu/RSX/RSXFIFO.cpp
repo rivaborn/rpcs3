@@ -8,6 +8,7 @@
 #include "Emu/Memory/vm_reservation.h"
 #include "Emu/Cell/lv2/sys_rsx.h"
 #include "NV47/HW/context.h"
+#include "Emu/RE/re_api_stats.h"
 
 #include "util/asm.hpp"
 
@@ -988,6 +989,12 @@ namespace rsx
 
 			const u32 reg = (command.reg & 0xffff) >> 2;
 			const u32 value = command.value;
+
+			// RE API (rivaborn fork): the draw log (`drawlog`), each method before it acts while armed or writing
+			if (re_api::g_method_hook_on.load(std::memory_order_relaxed))
+			{
+				re_api::note_method(m_ctx, reg, value);
+			}
 
 			m_ctx->register_state->decode(reg, value);
 

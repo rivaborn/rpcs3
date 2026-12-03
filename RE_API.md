@@ -35,6 +35,8 @@ TCP on `127.0.0.1:<RPCS3_RE_API_PORT>`. One command per line, one JSON object pe
 | `pad ls=<x>/<y>\|rs=<x>/<y> down\|up\|tap [ms]`         | holds a stick at x, y (0..255 each, 128 the centre; ps3recomp's control-port names); `up` gives the stick back to the controller                    |
 | `rsx [reset]`                                           | since the last `rsx reset`: frames, the last 600 frame times (mean, p50, p95, p99, max), write-back and RSX frame statistics (below)                |
 | `probe add <addr> [max]\|del <addr>\|list\|clear\|dump <path>` | logs r0-r31, lr, ctr, cr and the thread at each hit; the game runs on (below)                                                               |
+| `drawlog <path> <frames>`                               | one line per draw for that many frames from the next flip (`RE/drawlog_line.h`: the same line as ps3recomp's control-port `drawlog`)                |
+| `watch <lo> <hi>`                                       | every RSX access-violation fault in the guest window (at most 4 MiB) logged (`RE:` lines) with the 4 KiB blocks the handler changed (write-back) |
 
 ### `hle`: HLE functions and syscalls
 
@@ -121,6 +123,8 @@ With `RPCS3_HEARTBEAT` a second line, `heartbeat rsx:`, gives the write-back cou
 | `rpcs3/Emu/RSX/VK/VKTextureCache.cpp:1594` (`on_frame_end`)            | `note_tc_frame`: the frame's write-back counters (`rsx`)                               |
 | `rpcs3/Emu/RSX/RSXThread.cpp:553-586` (`g_access_violation_handler`)   | `note_fault`: each fault's time                                                        |
 | `rpcs3/Emu/RSX/RSXThread.cpp:2296` (`thread::on_frame_end`)            | `note_rsx_frame`: draws, submits, profiler times, FIFO idle                            |
+| `rpcs3/Emu/RSX/RSXFIFO.cpp` (the method loop, before `decode`)         | `note_method` while `drawlog` is armed or writing (`g_method_hook_on` relaxed load)    |
+| `rpcs3/Emu/RSX/RSXThread.cpp` (`g_access_violation_handler`)           | `watch_hit` / `watch_snapshot` / `watch_report` around the handler (`watch`)           |
 | `rpcs3/Emu/RE/re_api_stats.h`                                          | the declarations of these later hooks (re_api.h is in PPUThread.h: not touched)        |
 
 Implementation notes:

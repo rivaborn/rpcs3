@@ -554,6 +554,13 @@ namespace rsx
 			// RE API: each fault's time (the write-back waits; `rsx` command, heartbeat)
 			const auto re_t0 = std::chrono::steady_clock::now();
 			const auto re_note = [&re_t0]() { re_api::note_fault(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - re_t0).count()); };
+			// RE API `watch`: a fault in the window logged with the 4 KiB blocks the handler changes there
+			std::vector<u8> re_before;
+			const bool re_watched = re_api::watch_hit(address);
+			if (re_watched)
+			{
+				re_api::watch_snapshot(re_before);
+			}
 
 			rsx::mm_flush(address);
 
@@ -584,6 +591,10 @@ namespace rsx
 
 			const bool result = handled || zcull_ctrl->on_access_violation(address);
 			re_note();
+			if (re_watched)
+			{
+				re_api::watch_report(address, is_writing, result, re_before, std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - re_t0).count());
+			}
 			return result;
 		};
 

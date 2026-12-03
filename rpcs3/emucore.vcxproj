@@ -1140,6 +1140,7 @@
     <ClInclude Include="Emu\RSX\Utils\rsx_utils.h" />
     <ClInclude Include="Emu\System.h" />
     <ClInclude Include="Emu\RE\re_api.h" />
+    <ClInclude Include="Emu\RE\drawlog_line.h" />
     <ClInclude Include="Emu\perf_meter.hpp" />
     <ClInclude Include="Emu\GDB.h" />
     <ClInclude Include="Loader\ELF.h" />
