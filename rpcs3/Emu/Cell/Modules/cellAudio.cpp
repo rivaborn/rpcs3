@@ -1355,12 +1355,85 @@ void cell_audio_thread::release_shared_memory(ppu_thread& ppu)
 	}
 }
 
+// RE API fork: RPCS3_AUDIO_PORT_WAV=<prefix> writes each port's block as the game wrote it (all its channels, before
+// the port level and the downmix, little-endian float) to <prefix>.port<n>.wav, one block per mixed period from the
+// port's first start on (silence while it is stopped), the same files as ps3recomp's LARECOMP_AUDIO_PORT_WAV. The
+// headers are rewritten every 48000 frames, so a killed run leaves readable files.
+namespace
+{
+	struct re_port_wav
+	{
+		std::FILE* f = nullptr;
+		u32 ch = 0;
+		u64 frames = 0;
+	};
+
+	void re_port_wav_header(re_port_wav& w)
+	{
+		const u32 data = static_cast<u32>(w.frames * 4 * w.ch), rate = 48000, riff = 36 + data, fmt_len = 16;
+		const u32 byte_rate = rate * 4 * w.ch;
+		const u16 fmt = 3, ch = static_cast<u16>(w.ch), align = static_cast<u16>(4 * w.ch), bits = 32;
+		u8 h[44];
+		std::memcpy(h, "RIFF", 4), std::memcpy(h + 4, &riff, 4), std::memcpy(h + 8, "WAVEfmt ", 8);
+		std::memcpy(h + 16, &fmt_len, 4), std::memcpy(h + 20, &fmt, 2), std::memcpy(h + 22, &ch, 2);
+		std::memcpy(h + 24, &rate, 4), std::memcpy(h + 28, &byte_rate, 4), std::memcpy(h + 32, &align, 2);
+		std::memcpy(h + 34, &bits, 2), std::memcpy(h + 36, "data", 4), std::memcpy(h + 40, &data, 4);
+		std::fseek(w.f, 0, SEEK_SET);
+		std::fwrite(h, 1, sizeof(h), w.f);
+		std::fseek(w.f, 0, SEEK_END);
+		std::fflush(w.f);
+	}
+}
+
+void cell_audio_thread::re_dump_ports(s32 offset)
+{
+	static const char* const prefix = std::getenv("RPCS3_AUDIO_PORT_WAV");
+	static re_port_wav files[AUDIO_PORT_COUNT];
+
+	if (!prefix || !*prefix)
+	{
+		return;
+	}
+
+	for (u32 i = 0; i < ports.size() && i < AUDIO_PORT_COUNT; i++)
+	{
+		const audio_port& port = ports[i];
+		re_port_wav& w = files[i];
+		const u32 ch = std::max(port.num_channels, 1u);
+
+		if (!w.f)
+		{
+			if (port.state != audio_port_state::started) continue;
+			const std::string path = fmt::format("%s.port%u.wav", prefix, i);
+			w.f = std::fopen(path.c_str(), "wb");
+			if (!w.f) continue;
+			w.ch = ch;
+			re_port_wav_header(w);
+			cellAudio.notice("RE API: port %u dumped to %s (%u channels)", i, path, ch);
+		}
+
+		std::vector<f32> blk(static_cast<usz>(w.ch) * AUDIO_BUFFER_SAMPLES, 0.0f);
+
+		if (port.state == audio_port_state::started && ch == w.ch)
+		{
+			const be_t<f32>* buf = get_buffer(port, offset);
+			for (usz k = 0; k < blk.size(); k++) blk[k] = buf[k];
+		}
+
+		std::fwrite(blk.data(), sizeof(f32) * w.ch, AUDIO_BUFFER_SAMPLES, w.f);
+		w.frames += AUDIO_BUFFER_SAMPLES;
+		if (w.frames % 48000 < AUDIO_BUFFER_SAMPLES) re_port_wav_header(w);
+	}
+}
+
 template <AudioChannelCnt channels, AudioChannelCnt downmix>
 void cell_audio_thread::mix(float* out_buffer, s32 offset)
 {
 	std::lock_guard lock(mutex);
 
 	AUDIT(out_buffer != nullptr);
+
+	re_dump_ports(offset);
 
 	constexpr u32 out_channels = static_cast<u32>(channels);
 	constexpr u32 out_buffer_sz = out_channels * AUDIO_BUFFER_SAMPLES;

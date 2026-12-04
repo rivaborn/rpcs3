@@ -6,12 +6,13 @@ command exists in both, so the same clients work. Branch `re-api` = upstream `ma
 
 ## Switches (environment variables)
 
-| Variable                 | Effect                                                                                                      |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `RPCS3_RE_API_PORT=<n>`  | starts the server on `127.0.0.1:<n>`; unset: nothing starts, every hook costs one relaxed load               |
-| `RPCS3_RE_HLE=1`         | the HLE function / syscall recorder runs from boot (with the port set)                                      |
-| `RPCS3_RE_COVERAGE=1`    | coverage from boot (with the port set; needs the LLVM PPU decoder)                                          |
-| `RPCS3_HEARTBEAT=<sec>`  | a log line every N seconds (channel `RE` in `RPCS3.log`): state, title, flips, fps, threads, recorder sizes |
+| Variable                        | Effect                                                                                                                                                                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `RPCS3_RE_API_PORT=<n>`         | starts the server on `127.0.0.1:<n>`; unset: nothing starts, every hook costs one relaxed load                                                                                                                                 |
+| `RPCS3_RE_HLE=1`                | the HLE function / syscall recorder runs from boot (with the port set)                                                                                                                                                         |
+| `RPCS3_RE_COVERAGE=1`           | coverage from boot (with the port set; needs the LLVM PPU decoder)                                                                                                                                                             |
+| `RPCS3_HEARTBEAT=<sec>`         | a log line every N seconds (channel `RE` in `RPCS3.log`): state, title, flips, fps, threads, recorder sizes                                                                                                                    |
+| `RPCS3_AUDIO_PORT_WAV=<prefix>` | each cellAudio port as the game wrote it (all channels, before the level and the downmix) to `<prefix>.port<n>.wav`, 48 kHz float, one block per mixed period (M18; ps3recomp `LARECOMP_AUDIO_PORT_WAV` writes the same files) |
 
 ## Protocol
 
@@ -115,7 +116,7 @@ With `RPCS3_HEARTBEAT` a second line, `heartbeat rsx:`, gives the write-back cou
 | `rpcs3/Emu/Cell/PPUFunction.h:15` (`BIND_FUNC`)                        | HLE function entry: `g_hle_on` relaxed load, then `on_hle_func`                        |
 | `rpcs3/Emu/Cell/lv2/lv2.cpp:1313` (`ppu_execute_syscall`)              | syscall entry: `g_hle_on` relaxed load, then `on_syscall`                              |
 | `rpcs3/Emu/Cell/PPUTranslator.cpp:241-255` (`Translate`)               | the LLVM block prologue: `re_hook` byte load, call `__re_block`                        |
-| `rpcs3/Emu/Cell/PPUThread.cpp:3446-3490`                               | `ppu_re_block` (target of `__re_block`), interpreter probe handler `ppu_re_probe_set` |
+| `rpcs3/Emu/Cell/PPUThread.cpp:3446-3490`                               | `ppu_re_block` (target of `__re_block`), interpreter probe handler `ppu_re_probe_set`  |
 | `rpcs3/Emu/Cell/PPUThread.cpp:5218`, `:5858`                           | `__re_block` in the LLVM link table; cache object names `v9-kusa-re1-*`                |
 | `rpcs3/Emu/Cell/PPUThread.h:393`                                       | `ppu_thread::re_hook`                                                                  |
 | `rpcs3/Emu/RSX/VK/VKPresent.cpp:692,773`, `GL/GLPresent.cpp:401,436`   | flip counter; screenshot hand-off before the GUI's `take_screenshot`                   |
@@ -126,6 +127,7 @@ With `RPCS3_HEARTBEAT` a second line, `heartbeat rsx:`, gives the write-back cou
 | `rpcs3/Emu/RSX/RSXFIFO.cpp` (the method loop, before `decode`)         | `note_method` while `drawlog` is armed or writing (`g_method_hook_on` relaxed load)    |
 | `rpcs3/Emu/RSX/RSXThread.cpp` (`g_access_violation_handler`)           | `watch_hit` / `watch_snapshot` / `watch_report` around the handler (`watch`)           |
 | `rpcs3/Emu/RE/re_api_stats.h`                                          | the declarations of these later hooks (re_api.h is in PPUThread.h: not touched)        |
+| `rpcs3/Emu/Cell/Modules/cellAudio.cpp` (`cell_audio_thread::mix`)      | `re_dump_ports` (`RPCS3_AUDIO_PORT_WAV`): the started ports' blocks before mixing      |
 
 Implementation notes:
 

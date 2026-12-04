@@ -401,6 +401,7 @@ private:
 	std::tuple<u32, u32, u32, u32> count_port_buffer_tags();
 	template <AudioChannelCnt channels, AudioChannelCnt downmix>
 	void mix(float* out_buffer, s32 offset = 0);
+	void re_dump_ports(s32 offset); // RE API fork: RPCS3_AUDIO_PORT_WAV
 	void finish_port_volume_stepping();
 
 	void update_config(bool backend_changed);
