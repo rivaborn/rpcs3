@@ -929,6 +929,7 @@ namespace
 	usz s_frame_pos = 0;
 	u64 s_last_frame_ns = 0;
 	u64 s_last_idle_us = 0;
+	u64 s_tc_frames = 0;  // frames since the start (RPCS3_WB_TRACE)
 
 	u64 now_ns()
 	{
@@ -1332,6 +1333,7 @@ namespace re_api
 				s_frame_ms[s_frame_pos++ % 600] = ms;
 		}
 		s_last_frame_ns = now;
+		s_tc_frames++;
 	}
 
 	void note_rsx_frame(u32 draws, u32 submits, s64 setup_us, s64 vertex_us, s64 texture_us, s64 draw_us, s64 flip_us, u64 idle_us_total)
@@ -1412,6 +1414,109 @@ namespace re_api
 		{
 			t->faults++;
 			t->fault_ns += ns;
+		}
+	}
+}
+
+// RPCS3_WB_TRACE=<file> (re_api_stats.h): one line per write-back fault that flushed, ps3recomp's LARECOMP_WB_TRACE line
+namespace re_api
+{
+	namespace
+	{
+		std::atomic<u64> s_submits{0};
+		const u64 s_wb_t0 = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();  // (the process start)
+
+		std::FILE* wb_trace_file()
+		{
+			static std::FILE* const f = []() -> std::FILE*
+			{
+				const char* e = std::getenv("RPCS3_WB_TRACE");
+				if (!e || !*e)
+				{
+					return nullptr;
+				}
+				std::FILE* r = std::fopen(e, "w");
+				if (r)
+				{
+					std::fprintf(r, "t_ms frame since_frame_ms tid thread addr w sections wait_ms flush_ms event_wait_ms | base:size:ctx:done:age_ms:submitted ...\n");
+				}
+				return r;
+			}();
+			return f;
+		}
+	}
+
+	u64 now_ns()
+	{
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+
+	void note_submit()
+	{
+		s_submits.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	u64 submit_seq()
+	{
+		return s_submits.load(std::memory_order_relaxed);
+	}
+
+	bool wb_trace_on()
+	{
+		return wb_trace_file() != nullptr;
+	}
+
+	void wb_trace(u32 addr, bool write, u64 t_entry, u64 seq_entry, const wb_sec* secs, u32 n, u32 n_total, u64 wait_ns, u64 flush_ns)
+	{
+		std::FILE* const f = wb_trace_file();
+		if (!f)
+		{
+			return;
+		}
+		thread_local std::string name = []()
+		{
+			std::string r;
+#ifdef _WIN32
+			PWSTR w = nullptr;
+			if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &w)) && w)
+			{
+				for (const wchar_t* c = w; *c && r.size() < 40; c++)
+				{
+					r += (*c > 32 && *c < 127) ? static_cast<char>(*c) : '_';
+				}
+				LocalFree(w);
+			}
+#endif
+			return r.empty() ? std::string("-") : r;
+		}();
+		u64 frames = 0, fe = 0;
+		{
+			std::lock_guard lock(s_rsx_mutex);
+			frames = s_tc_frames;
+			fe = s_last_frame_ns;
+		}
+		char line[1024];
+		int k = std::snprintf(line, sizeof(line), "%.3f %llu %.3f %lu %s %08x %d %u/%u %.3f %.3f -1 |", (t_entry > s_wb_t0 ? t_entry - s_wb_t0 : 0) / 1e6,
+			static_cast<unsigned long long>(frames), fe && t_entry > fe ? (t_entry - fe) / 1e6 : 0.0,
+#ifdef _WIN32
+			static_cast<unsigned long>(GetCurrentThreadId()),
+#else
+			0ul,
+#endif
+			name.c_str(), addr, write ? 1 : 0, n, n_total, wait_ns / 1e6, flush_ns / 1e6);
+		for (u32 i = 0; i < n && k > 0 && k < static_cast<int>(sizeof(line)) - 80; i++)
+		{
+			const wb_sec& c = secs[i];
+			k += std::snprintf(line + k, sizeof(line) - k, " %08x:%x:%d:%d:%.3f:%c", c.base, c.len, c.ctx, c.done,
+				c.copy_ns && t_entry > c.copy_ns ? (t_entry - c.copy_ns) / 1e6 : -1.0, c.copy_seq < seq_entry ? 's' : 'u');
+		}
+		static std::mutex m;
+		std::lock_guard lock(m);
+		std::fprintf(f, "%s\n", line);
+		static u64 lines = 0;
+		if (++lines % 64 == 0)
+		{
+			std::fflush(f);
 		}
 	}
 }

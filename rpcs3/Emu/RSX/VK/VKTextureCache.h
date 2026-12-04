@@ -46,6 +46,12 @@ namespace vk
 	public:
 		using baseclass::cached_texture_section;
 
+		// RE API: RPCS3_WB_TRACE (re_api_stats.h): when this section's copy to the DMA buffer was recorded (steady clock
+		// ns), the command-buffer submit count then, and whether the GPU has done it (1), not yet (0), no copy (-1)
+		u64 re_copy_ns = 0;
+		u64 re_copy_seq = 0;
+		int re_dma_done() const { return dma_fence ? (dma_fence->status() == VK_EVENT_SET ? 1 : 0) : -1; }
+
 		void create(u16 w, u16 h, u16 depth, u16 mipmaps, vk::image* image, u32 rsx_pitch, bool managed, u32 gcm_format, bool pack_swap_bytes = false)
 		{
 			auto new_texture = static_cast<vk::viewable_image*>(image);

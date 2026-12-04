@@ -44,4 +44,22 @@ namespace re_api
 
 	extern std::atomic<bool> g_method_hook_on;
 	void note_method(rsx::context* ctx, u32 reg, u32 value);
+
+	// RPCS3_WB_TRACE=<file> (M19 of ps3recomp, the write-back fault waits): one line per write-back fault that flushed,
+	// the same line as ps3recomp's LARECOMP_WB_TRACE (coding_workflow pipelines/ps3/tools/wb_trace.py reads both): when,
+	// the RSX frame and ms since its end, the thread, the address, the handshake with the RSX thread, the flush, then
+	// each section to flush with whether the GPU had done its copy at the fault, the copy's age, and whether its command
+	// buffer had been submitted. From VKGSRender (on_access_violation, close_and_submit_command_buffer) and
+	// vk::cached_texture_section::dma_transfer.
+	struct wb_sec
+	{
+		u32 base, len;
+		int ctx, done;
+		u64 copy_ns, copy_seq;
+	};
+	u64 now_ns();
+	void note_submit();
+	u64 submit_seq();
+	bool wb_trace_on();
+	void wb_trace(u32 addr, bool write, u64 t_entry, u64 seq_entry, const wb_sec* secs, u32 n, u32 n_total, u64 wait_ns, u64 flush_ns);
 }

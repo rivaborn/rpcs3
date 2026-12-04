@@ -389,6 +389,10 @@ namespace vk
 
 		synchronized = true;
 		sync_timestamp = rsx::get_shared_tag();
+
+		// RE API: RPCS3_WB_TRACE, the copy's time and the submit count it was recorded under
+		re_copy_ns = re_api::now_ns();
+		re_copy_seq = re_api::submit_seq();
 	}
 
 	void texture_cache::on_section_destroyed(cached_texture_section& tex)

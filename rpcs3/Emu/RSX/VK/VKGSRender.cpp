@@ -26,6 +26,7 @@
 #include "../Program/SPIRVCommon.h"
 
 #include "util/asm.hpp"
+#include "Emu/RE/re_api_stats.h"
 #include <vulkan/vulkan_core.h>
 
 namespace vk
@@ -993,6 +994,25 @@ bool VKGSRender::on_access_violation(rsx::context* ctx, u32 address, bool is_wri
 
 	if (result.num_flushable > 0)
 	{
+		// RE API: RPCS3_WB_TRACE, the sections to flush as the fault found them, before the flush request
+		const bool re_trace = re_api::wb_trace_on();
+		const u64 re_entry = re_trace ? re_api::now_ns() : 0, re_seq = re_trace ? re_api::submit_seq() : 0;
+		re_api::wb_sec re_secs[4];
+		u32 re_n = 0;
+		if (re_trace)
+		{
+			for (auto* s : result.sections_to_flush)
+			{
+				if (re_n == 4)
+				{
+					break;
+				}
+				re_secs[re_n++] = {s->get_section_base(), s->get_section_size(), static_cast<int>(s->get_context()), s->re_dma_done(),
+					s->re_copy_ns, s->re_copy_seq};
+			}
+		}
+		u64 re_wait_ns = 0;
+
 		if (g_fxo->get<rsx::dma_manager>().is_current_thread())
 		{
 			// The offloader thread cannot handle flush requests
@@ -1044,7 +1064,9 @@ bool VKGSRender::on_access_violation(rsx::context* ctx, u32 address, bool is_wri
 		if (has_queue_ref)
 		{
 			// Wait for the RSX thread to process request if it hasn't already
+			const u64 re_w0 = re_trace ? re_api::now_ns() : 0;
 			m_flush_requests.producer_wait();
+			re_wait_ns = re_trace ? re_api::now_ns() - re_w0 : 0;
 
 			data_transfer_completed_callback = [&]()
 			{
@@ -1059,6 +1081,13 @@ bool VKGSRender::on_access_violation(rsx::context* ctx, u32 address, bool is_wri
 		{
 			// Release RSX thread if it's still locked
 			m_flush_requests.remove_one();
+		}
+
+		if (re_trace)
+		{
+			const u64 re_end = re_api::now_ns();
+			re_api::wb_trace(address, is_writing, re_entry, re_seq, re_secs, re_n, static_cast<u32>(result.sections_to_flush.size()), re_wait_ns,
+				re_end - re_entry - re_wait_ns);
 		}
 	}
 
@@ -2559,6 +2588,9 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore 
 	}
 
 	m_current_command_buffer->submit(primary_submit_info, force_flush);
+
+	// RE API: RPCS3_WB_TRACE, the submit count (a copy recorded under count n was submitted once it passes n)
+	re_api::note_submit();
 
 	m_queue_status.clear(flush_queue_state::flushing);
 }
