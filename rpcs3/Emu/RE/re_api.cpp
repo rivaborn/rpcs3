@@ -975,6 +975,38 @@ namespace
 	static u64 s_dl_frame = 0;
 	static u32 s_dl_draw = 0, s_dl_prim = 0, s_dl_verts = 0;
 
+	// RPCS3_DRAW_TIMELINE=<file> (ps3recomp M19): one line per frame at its flip method: the frame, the ms from the
+	// previous flip method, the draws, then at the 1st draw, every 100th and the last "draw:ms:idle_ms" (ms since the
+	// frame's flip method when the FIFO ended that draw, and the RSX's FIFO idle time so far in the frame), the same line
+	// as ps3recomp's LARECOMP_DRAW_TIMELINE (coding_workflow pipelines/ps3/tools/draw_timeline.py). Keeps the method hook on.
+	struct draw_timeline
+	{
+		std::FILE* f = nullptr;
+		u64 t_flip = 0, idle0 = 0;
+		u32 draws = 0;
+		std::string pts;
+		char last[48] = {};
+	};
+	static draw_timeline s_tl;
+	static const bool s_tl_on = []()
+	{
+		const char* e = std::getenv("RPCS3_DRAW_TIMELINE");
+		if (!e || !*e)
+			return false;
+		s_tl.f = std::fopen(e, "w");
+		if (!s_tl.f)
+			return false;
+		std::fprintf(s_tl.f, "frame frame_ms draws | draw:ms_since_flip:rsx_idle_ms ...\n");
+		re_api::g_method_hook_on = true;
+		return true;
+	}();
+
+	static u64 tl_idle()
+	{
+		const auto* th = rsx::get_current_renderer();
+		return th ? th->performance_counters.idle_time.load() : 0;
+	}
+
 	void dl_note_method(rsx::context* ctx, u32 reg, u32 value)
 	{
 		switch (reg)
@@ -985,7 +1017,23 @@ namespace
 				s_dl_prim = value;
 				s_dl_verts = 0;
 			}
-			else if (s_dl_file)
+			else if (s_tl_on)
+			{
+				const u64 idle = tl_idle();
+				const u32 n = ++s_tl.draws;
+				char b[48];
+				std::snprintf(b, sizeof(b), " %u:%.2f:%.2f", n, (now_ns() - s_tl.t_flip) / 1e6, (idle >= s_tl.idle0 ? idle - s_tl.idle0 : 0) / 1e3);
+				if (n == 1 || n % 100 == 0)
+				{
+					s_tl.pts += b;
+					s_tl.last[0] = 0;
+				}
+				else
+				{
+					std::snprintf(s_tl.last, sizeof(s_tl.last), "%s", b);
+				}
+			}
+			if (!value && s_dl_file)
 			{
 				const auto& r = ctx->register_state->registers;
 				std::fprintf(s_dl_file, "%llu %u prim %u verts %u pitch_a %u clip %ux%u", static_cast<unsigned long long>(s_dl_frame), s_dl_draw,
@@ -1002,6 +1050,20 @@ namespace
 		case GCM_FLIP_HEAD:
 		case GCM_FLIP_HEAD + 1:
 		case GCM_FLIP_COMMAND:
+			if (s_tl_on)
+			{
+				const u64 now = now_ns();
+				if (s_tl.t_flip)
+				{
+					std::fprintf(s_tl.f, "%llu %.2f %u |%s%s\n", static_cast<unsigned long long>(s_dl_frame), (now - s_tl.t_flip) / 1e6, s_tl.draws,
+						s_tl.pts.c_str(), s_tl.last);
+				}
+				s_tl.t_flip = now;
+				s_tl.idle0 = tl_idle();
+				s_tl.draws = 0;
+				s_tl.pts.clear();
+				s_tl.last[0] = 0;
+			}
 			s_dl_frame++;
 			s_dl_draw = 0;
 			if (s_dl_file && --s_dl_left == 0)
@@ -1018,7 +1080,7 @@ namespace
 				s_dl_armed = false;
 				re_log.notice("drawlog %s: flips %u-%u%s", s_dl_path, s_dl_frame, s_dl_frame + s_dl_frames - 1, s_dl_file ? "" : " (could not open)");
 			}
-			if (!s_dl_file && !s_dl_armed)
+			if (!s_dl_file && !s_dl_armed && !s_tl_on)
 			{
 				re_api::g_method_hook_on = false;
 			}
